@@ -737,7 +737,7 @@ func chooseIdleGameTask(ctx context.Context, serial string, userID uint) {
 		fmt.Printf("create play game task row failed serial=%s err=%v", serial, err)
 		return
 	}
-	database.RDB.Set(ctx, key, time.Now().Format(time.RFC3339), 600).Err()
+	database.RDB.Set(ctx, key, time.Now().Unix(), 600).Err()
 
 	go SendCommand(serial, CmdRunTaskScript, []byte(strconv.Itoa(int(task.ID))), userID)
 	//go SendCommand(serial, CmdPlayGame, []byte{0}, userID)
