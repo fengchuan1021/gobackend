@@ -48,6 +48,7 @@ const (
 	CmdBeginNetCam         = 16
 	CmdEndNetCam           = 17
 	CmdInstallApk          = 18
+	CmdPlayGame            = 19
 )
 
 type ConnInfo struct {
@@ -61,8 +62,9 @@ const (
 	UserIpDeviceHash   = "user:"
 	SerialIPKeyPrefix  = "serial-ip:user:"
 
-	maxDevicesPerIPCacheKeyFmt = "udpserver:maxdevicesperip:%d"
-	planTaskCheckCacheKeyFmt   = "udpserver:plantaskcheck:%d"
+	maxDevicesPerIPCacheKeyFmt         = "udpserver:maxdevicesperip:%d"
+	maxDevicesPlayGamePerIPCacheKeyFmt = "udpserver:maxdevicesplaygameperip:%d"
+	planTaskCheckCacheKeyFmt           = "udpserver:plantaskcheck:%d"
 )
 
 // planTaskCheckTTL checkPlanTask 同一设备的最小重判间隔
@@ -136,31 +138,26 @@ func maxDevicesPerIpCacheTTL(limit int) time.Duration {
 	if limit == 0 {
 		return 5 * time.Minute
 	}
-	return 10 * time.Minute
+	return 30 * time.Minute
 }
 
 func redisRunningKey(userID uint, ip string) string {
 	return fmt.Sprintf("%s%d:ip:%s", UserIpDeviceHash, userID, ip)
+}
+func redisRunningKeyPlayGame(userID uint, ip string) string {
+	return fmt.Sprintf("%s%d:ip:playgame:%s", UserIpDeviceHash, userID, ip)
 }
 
 func redisSerialIPKey(userID uint) string {
 	return fmt.Sprintf("%s%d", SerialIPKeyPrefix, userID)
 }
 
-func upsertRunningDeviceInRedis(ctx context.Context, userID uint, ip, serial string) error {
+func upsertRunningDeviceInRedis(ctx context.Context, userID uint, ip, serial string, scriptID uint) error {
 	if userID == 0 || ip == "" || serial == "" {
 		return nil
 	}
 	ipMapKey := redisSerialIPKey(userID)
-	// oldIP, err := database.RDB.HGet(ctx, ipMapKey, serial).Result()
-	// if err != nil && !errors.Is(err, redis.Nil) {
-	// 	return err
-	// }
-	// if oldIP != "" && oldIP != ip {
-	// 	if err := database.RDB.ZRem(ctx, redisRunningKey(userID, oldIP), serial).Err(); err != nil {
-	// 		return err
-	// 	}
-	// }
+
 	if err := database.RDB.HSetEXWithArgs(ctx, ipMapKey, &redis.HSetEXOptions{
 		ExpirationType: redis.HSetEXExpirationEX,
 		ExpirationVal:  int64(clientStaleTimeout / time.Second),
@@ -168,43 +165,28 @@ func upsertRunningDeviceInRedis(ctx context.Context, userID uint, ip, serial str
 		return err
 	}
 	expireAt := time.Now().Add(clientStaleTimeout).Unix()
-	if err := database.RDB.ZAdd(ctx, redisRunningKey(userID, ip), redis.Z{
+	key := redisRunningKey(userID, ip)
+	if scriptID == 200 {
+		key = redisRunningKeyPlayGame(userID, ip)
+	}
+	if err := database.RDB.ZAdd(ctx, key, redis.Z{
 		Score:  float64(expireAt),
 		Member: serial,
 	}).Err(); err != nil {
 		return err
 	}
-	return database.RDB.Expire(ctx, redisRunningKey(userID, ip), clientStaleTimeout).Err()
-}
-
-func removeRunningDeviceFromRedis(ctx context.Context, userID uint, ip, serial string) error {
-	return nil
-	// if userID == 0 || serial == "" {
-	// 	return nil
-	// }
-	// ipMapKey := redisSerialIPKey(userID)
-	// oldIP, err := database.RDB.HGet(ctx, ipMapKey, serial).Result()
-	// if err != nil && !errors.Is(err, redis.Nil) {
-	// 	return err
-	// }
-	// targetIP := ip
-	// if oldIP != "" {
-	// 	targetIP = oldIP
-	// }
-	// if targetIP != "" {
-	// 	if err := database.RDB.ZRem(ctx, redisRunningKey(userID, targetIP), serial).Err(); err != nil {
-	// 		return err
-	// 	}
-	// }
-	// return database.RDB.HDel(ctx, ipMapKey, serial).Err()
+	return database.RDB.Expire(ctx, key, clientStaleTimeout).Err()
 }
 
 // RunningTaskDeviceCount 返回指定 userID + ip 下、未过期的运行中设备数量。
-func RunningTaskDeviceCount(ctx context.Context, userID uint, ip string) (int64, error) {
+func RunningTaskDeviceCount(ctx context.Context, userID uint, ip string, scriptID uint) (int64, error) {
 	if userID == 0 || ip == "" {
 		return 0, nil
 	}
 	key := redisRunningKey(userID, ip)
+	if scriptID == 200 {
+		key = redisRunningKeyPlayGame(userID, ip)
+	}
 	nowUnix := time.Now().Unix()
 	if err := database.RDB.ZRemRangeByScore(ctx, key, "-inf", strconv.FormatInt(nowUnix, 10)).Err(); err != nil {
 		return 0, err
@@ -382,6 +364,29 @@ func getMaxDevicesPerIp(userID uint) int {
 		return 0
 	}
 	limit := user.MaxDevicesPerIp
+	if database.RDB != nil {
+		_ = database.RDB.Set(ctx, cacheKey, strconv.Itoa(limit), maxDevicesPerIpCacheTTL(limit)).Err()
+	}
+	return limit
+}
+func getMaxDevicesPlayGamePerIp(userID uint) int {
+	if userID == 0 {
+		return 0
+	}
+	ctx := context.Background()
+	cacheKey := fmt.Sprintf(maxDevicesPlayGamePerIPCacheKeyFmt, userID)
+	if database.RDB != nil {
+		if s, err := database.RDB.Get(ctx, cacheKey).Result(); err == nil && s != "" {
+			if n, err := strconv.Atoi(s); err == nil {
+				return n
+			}
+		}
+	}
+	var user model.User
+	if err := database.DB.Where("id = ?", userID).First(&user).Error; err != nil {
+		return 0
+	}
+	limit := user.MaxDevicesPlayGamePerIp
 	if database.RDB != nil {
 		_ = database.RDB.Set(ctx, cacheKey, strconv.Itoa(limit), maxDevicesPerIpCacheTTL(limit)).Err()
 	}
@@ -676,29 +681,81 @@ func checkPlanTask(device *model.Device, idleSeconds int, ip string) {
 		}
 	}
 }
+func chooseIdleGameTask(serial string, userID uint) {
+	var device model.Device
+	if err := database.DB.Where("serial = ?", serial).First(&device).Error; err != nil {
+
+		fmt.Printf("get device failed serial=%s err=%v", serial, err)
+		return
+	}
+	if device.ExpireAt != nil && device.ExpireAt.Before(time.Now()) {
+		fmt.Printf("device expired serial=%s\n", serial)
+		return
+	}
+	task := model.Task{
+		UserID:         userID,
+		DeviceID:       device.ID,
+		DeviceSerial:   device.Serial,
+		ScriptID:       200,
+		Args:           "",
+		StartTime:      nil,
+		EndTime:        nil,
+		TotalMinutes:   40,
+		TotalRound:     1,
+		LeftRound:      1,
+		LeftMinute:     40,
+		Status:         model.TaskStatusNotStarted,
+		PlanTaskID:     0,
+		PlanTaskItemID: 0,
+		DeviceUserID:   0,
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+		LockSlot:       0,
+		TASK_TYPE:      "",
+	}
+	if err := database.DB.Create(&task).Error; err != nil {
+		fmt.Printf("create play game task row failed serial=%s err=%v", serial, err)
+		return
+	}
+
+	go SendCommand(serial, CmdRunTaskScript, []byte(strconv.Itoa(int(task.ID))), userID)
+	//go SendCommand(serial, CmdPlayGame, []byte{0}, userID)
+}
 
 // maybeRunPendingTaskFromHeartbeat 在设备空闲心跳时检查是否有待运行任务并下发
 func maybeRunPendingTaskFromHeartbeat(job *heartbeatJob) {
 	ctx := context.Background()
 	if job.hasTask != 0 {
-		if err := upsertRunningDeviceInRedis(ctx, job.uid, job.from.IP.String(), job.serial); err != nil {
+		if err := upsertRunningDeviceInRedis(ctx, job.uid, job.from.IP.String(), job.serial, job.scriptID); err != nil {
 			fmt.Printf("upsert running device failed uid=%d serial=%s ip=%s err=%v", job.uid, job.serial, job.from.IP.String(), err)
 		}
 		return
-	} else {
-		// if err := removeRunningDeviceFromRedis(ctx, job.uid, job.from.IP.String(), job.serial); err != nil {
-		// 	fmt.Printf("remove running device failed uid=%d serial=%s ip=%s err=%v", job.uid, job.serial, job.from.IP.String(), err)
-		// }
 	}
 
 	n := getMaxDevicesPerIp(job.uid)
+
 	if n > 0 {
-		count, err := RunningTaskDeviceCount(ctx, job.uid, job.from.IP.String())
+		count, err := RunningTaskDeviceCount(ctx, job.uid, job.from.IP.String(), job.scriptID)
 		if err != nil {
 			fmt.Printf("get running task device count failed uid=%d ip=%s err=%v", job.uid, job.from.IP.String(), err)
 		}
 		if count >= int64(n) {
 			fmt.Printf("maybeRunPendingTaskFromHeartbeat count>=n count=%d n=%d\n", count, n)
+			m := getMaxDevicesPlayGamePerIp(job.uid)
+			if m > 0 {
+				count2, err := RunningTaskDeviceCount(ctx, job.uid, job.from.IP.String(), job.scriptID)
+				if err != nil {
+					fmt.Printf("get running task device count failed uid=%d ip=%s err=%v", job.uid, job.from.IP.String(), err)
+				}
+				if count2 >= int64(m) {
+					fmt.Printf("maybeRunPendingTaskFromHeartbeat count2>=m count2=%d m=%d\n", count2, m)
+					return
+				} else {
+
+					chooseIdleGameTask(job.serial, job.uid)
+					return
+				}
+			}
 			return
 		}
 	}
@@ -911,7 +968,12 @@ func SendCommand(serial string, cmdType uint32, payload []byte, userID uint) ([]
 		// 	fmt.Printf("running task device count is too many uid=%d ip=%s count=%d max=%d\n", userID, udpAddr.IP.String(), count, device.User.MaxDevicesPerIp)
 		// 	return nil, fmt.Errorf("running task device count is too many uid=%d ip=%s count=%d max=%d", userID, udpAddr.IP.String(), count, device.User.MaxDevicesPerIp)
 		// }
-		if err := upsertRunningDeviceInRedis(context.Background(), userID, udpAddr.IP.String(), serial); err != nil {
+		scriptID, err := strconv.ParseUint(string(payload), 10, 64)
+		if err != nil {
+			fmt.Printf("parse payload as uint failed uid=%d ip=%s serial=%s payload=%q err=%v\n", userID, udpAddr.IP.String(), serial, payload, err)
+			return nil, fmt.Errorf("parse payload as uint failed uid=%d ip=%s serial=%s err=%v", userID, udpAddr.IP.String(), serial, err)
+		}
+		if err := upsertRunningDeviceInRedis(context.Background(), userID, udpAddr.IP.String(), serial, uint(scriptID)); err != nil {
 			fmt.Printf("upsert running device failed uid=%d ip=%s serial=%s err=%v\n", userID, udpAddr.IP.String(), serial, err)
 			return nil, fmt.Errorf("upsert running device failed uid=%d ip=%s serial=%s err=%v", userID, udpAddr.IP.String(), serial, err)
 		}

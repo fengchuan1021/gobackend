@@ -93,7 +93,7 @@ type CategoryWithScripts struct {
 // GetScriptsTree 返回所有分类及其下的脚本（不含脚本内容）
 func GetScriptsTree(c *gin.Context) {
 	var categories []model.ScriptCategory
-	err := database.DB.Order("sort_order desc").Find(&categories).Error
+	err := database.DB.Where("is_disable = 0").Order("sort_order desc").Find(&categories).Error
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询失败"})
 		return
