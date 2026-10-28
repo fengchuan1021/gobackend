@@ -691,7 +691,7 @@ func checkPlanTask(device *model.Device, idleSeconds int, ip string) {
 		}
 	}
 }
-func chooseIdleGameTask(serial string, userID uint) {
+func chooseIdleGameTask(ctx context.Context, serial string, userID uint) {
 	var device model.Device
 	if err := database.DB.Where("serial = ?", serial).First(&device).Error; err != nil {
 
@@ -700,6 +700,16 @@ func chooseIdleGameTask(serial string, userID uint) {
 	}
 	if device.ExpireAt != nil && device.ExpireAt.Before(time.Now()) {
 		fmt.Printf("device expired serial=%s\n", serial)
+		return
+	}
+	key := "play_game_serial_last_time:" + serial
+	lastTime, err := database.RDB.Get(ctx, key).Int64()
+	if err != nil {
+		fmt.Printf("get play game serial last time failed serial=%s err=%v", serial, err)
+		return
+	}
+	if lastTime > 0 && time.Now().Unix()-lastTime < 600 {
+		fmt.Printf("play game serial last time is too recent serial=%s lastTime=%d\n", serial, lastTime)
 		return
 	}
 	task := model.Task{
@@ -727,6 +737,7 @@ func chooseIdleGameTask(serial string, userID uint) {
 		fmt.Printf("create play game task row failed serial=%s err=%v", serial, err)
 		return
 	}
+	database.RDB.Set(ctx, key, time.Now().Format(time.RFC3339), 600).Err()
 
 	go SendCommand(serial, CmdRunTaskScript, []byte(strconv.Itoa(int(task.ID))), userID)
 	//go SendCommand(serial, CmdPlayGame, []byte{0}, userID)
@@ -762,7 +773,7 @@ func maybeRunPendingTaskFromHeartbeat(job *heartbeatJob) {
 					return
 				} else {
 
-					chooseIdleGameTask(job.serial, job.uid)
+					chooseIdleGameTask(ctx, job.serial, job.uid)
 					return
 				}
 			}
@@ -808,7 +819,7 @@ func maybeRunPendingTaskFromHeartbeat(job *heartbeatJob) {
 				return
 			} else {
 
-				chooseIdleGameTask(job.serial, job.uid)
+				chooseIdleGameTask(ctx, job.serial, job.uid)
 				return
 			}
 		}
