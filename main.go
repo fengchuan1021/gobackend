@@ -92,6 +92,7 @@ func main() {
 	api := r.Group("/api")
 
 	{
+		//api.POST("/getAppRunCountByAscending", middleware.Auth, middleware.AesRequest, middleware.AesResponse, handler.GetAppRunCountByAscending)
 		api.POST("/applications/getEssentialApps", middleware.Auth, middleware.AesRequest, middleware.AesResponse, handler.GetEssentialApps)
 		api.POST("/backup/backupApps", middleware.Auth, handler.BackupApps)
 		api.POST("/backup/listBackups", middleware.Auth, handler.ListBackups)
