@@ -779,13 +779,15 @@ func maybeRunPendingTaskFromHeartbeat(job *heartbeatJob) {
 		if err := database.DB.Where(
 			"device_serial = ? and status=0",
 			job.serial).First(&newTask).Error; err != nil {
-			return
+
 		}
+		fmt.Printf("maybeRunPendingTaskFromHeartbeat newTask.ID=%d\n", newTask.ID)
 		if newTask.ID != 0 {
 			go SendCommand(job.serial, CmdRunTaskScript, []byte(strconv.Itoa(int(newTask.ID))), job.uid)
 			return
 		}
 		m := getMaxDevicesPlayGamePerIp(job.uid)
+		fmt.Printf("getMaxDevicesPlayGamePerIp m=%d\n", m)
 		if m > 0 {
 			count2, err := RunningTaskDeviceCount(ctx, job.uid, job.from.IP.String(), job.scriptID)
 			if err != nil {
