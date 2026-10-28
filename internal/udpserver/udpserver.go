@@ -179,14 +179,24 @@ func upsertRunningDeviceInRedis(ctx context.Context, userID uint, ip, serial str
 }
 
 // RunningTaskDeviceCount 返回指定 userID + ip 下、未过期的运行中设备数量。
-func RunningTaskDeviceCount(ctx context.Context, userID uint, ip string, scriptID uint) (int64, error) {
+func RunningCoinTaskDeviceCount(ctx context.Context, userID uint, ip string, scriptID uint) (int64, error) {
 	if userID == 0 || ip == "" {
 		return 0, nil
 	}
 	key := redisRunningKey(userID, ip)
-	if scriptID == 200 {
-		key = redisRunningKeyPlayGame(userID, ip)
+
+	nowUnix := time.Now().Unix()
+	if err := database.RDB.ZRemRangeByScore(ctx, key, "-inf", strconv.FormatInt(nowUnix, 10)).Err(); err != nil {
+		return 0, err
 	}
+	return database.RDB.ZCard(ctx, key).Result()
+}
+func RunningPlayGameTaskDeviceCount(ctx context.Context, userID uint, ip string, scriptID uint) (int64, error) {
+	if userID == 0 || ip == "" {
+		return 0, nil
+	}
+
+	key := redisRunningKeyPlayGame(userID, ip)
 	nowUnix := time.Now().Unix()
 	if err := database.RDB.ZRemRangeByScore(ctx, key, "-inf", strconv.FormatInt(nowUnix, 10)).Err(); err != nil {
 		return 0, err
@@ -735,7 +745,7 @@ func maybeRunPendingTaskFromHeartbeat(job *heartbeatJob) {
 	n := getMaxDevicesPerIp(job.uid)
 
 	if n > 0 {
-		count, err := RunningTaskDeviceCount(ctx, job.uid, job.from.IP.String(), job.scriptID)
+		count, err := RunningCoinTaskDeviceCount(ctx, job.uid, job.from.IP.String(), job.scriptID)
 		if err != nil {
 			fmt.Printf("get running task device count failed uid=%d ip=%s err=%v", job.uid, job.from.IP.String(), err)
 		}
@@ -743,7 +753,7 @@ func maybeRunPendingTaskFromHeartbeat(job *heartbeatJob) {
 			fmt.Printf("maybeRunPendingTaskFromHeartbeat count>=n count=%d n=%d\n", count, n)
 			m := getMaxDevicesPlayGamePerIp(job.uid)
 			if m > 0 {
-				count2, err := RunningTaskDeviceCount(ctx, job.uid, job.from.IP.String(), job.scriptID)
+				count2, err := RunningPlayGameTaskDeviceCount(ctx, job.uid, job.from.IP.String(), job.scriptID)
 				if err != nil {
 					fmt.Printf("get running task device count failed uid=%d ip=%s err=%v", job.uid, job.from.IP.String(), err)
 				}
@@ -789,7 +799,7 @@ func maybeRunPendingTaskFromHeartbeat(job *heartbeatJob) {
 		m := getMaxDevicesPlayGamePerIp(job.uid)
 		fmt.Printf("getMaxDevicesPlayGamePerIp m=%d\n", m)
 		if m > 0 {
-			count2, err := RunningTaskDeviceCount(ctx, job.uid, job.from.IP.String(), job.scriptID)
+			count2, err := RunningPlayGameTaskDeviceCount(ctx, job.uid, job.from.IP.String(), job.scriptID)
 			if err != nil {
 				fmt.Printf("get running task device count failed uid=%d ip=%s err=%v", job.uid, job.from.IP.String(), err)
 			}
