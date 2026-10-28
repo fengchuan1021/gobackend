@@ -783,6 +783,22 @@ func maybeRunPendingTaskFromHeartbeat(job *heartbeatJob) {
 		}
 		if newTask.ID != 0 {
 			go SendCommand(job.serial, CmdRunTaskScript, []byte(strconv.Itoa(int(newTask.ID))), job.uid)
+			return
+		}
+		m := getMaxDevicesPlayGamePerIp(job.uid)
+		if m > 0 {
+			count2, err := RunningTaskDeviceCount(ctx, job.uid, job.from.IP.String(), job.scriptID)
+			if err != nil {
+				fmt.Printf("get running task device count failed uid=%d ip=%s err=%v", job.uid, job.from.IP.String(), err)
+			}
+			if count2 >= int64(m) {
+				fmt.Printf("maybeRunPendingTaskFromHeartbeat count2>=m count2=%d m=%d\n", count2, m)
+				return
+			} else {
+
+				chooseIdleGameTask(job.serial, job.uid)
+				return
+			}
 		}
 	}
 
